@@ -14,6 +14,8 @@
 #include <QLineEdit>
 #include <QDialogButtonBox>
 #include <QDir>
+#include <QScreen>
+#include <QRect>
 
 class MainWindow : public QMainWindow
 {
@@ -279,6 +281,11 @@ int main(int argc, char *argv[])
 
     MainWindow window;
     window.show();
-
+ // Центрируем окно на экране.
+    if (QScreen *screen = window.screen()) {
+        QRect frame = window.frameGeometry();
+        frame.moveCenter(screen->availableGeometry().center());
+        window.move(frame.topLeft());
+    }
     return app.exec();
 }
