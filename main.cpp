@@ -16,6 +16,7 @@
 #include <QDir>
 #include <QScreen>
 #include <QRect>
+#include <QProcess>
 
 class MainWindow : public QMainWindow
 {
@@ -25,7 +26,7 @@ public:
     MainWindow()
     {
         setWindowTitle("Bhyve Image Link");
-        resize(480, 230);
+        resize(560, 340);
 
         settings = new QSettings(
             "BhyveTools",
@@ -48,9 +49,13 @@ public:
             "Исходный файл: не выбран"
         );
         sourceLabel->setWordWrap(true);
+        sourceLabel->setTextFormat(Qt::PlainText);
+        sourceLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
 
         destinationLabel = new QLabel;
         destinationLabel->setWordWrap(true);
+        destinationLabel->setTextFormat(Qt::PlainText);
+        destinationLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
 
         auto *selectButton = new QPushButton(
             "Выбрать IMG файл"
@@ -60,6 +65,8 @@ public:
             "Настройки"
         );
 
+        auto *refreshButton = new QPushButton("Обновить состояние ссылки");
+        auto *rebootButton = new QPushButton("Перезагрузиться в Linux");
         auto *exitButton = new QPushButton(
             "Выход"
         );
@@ -70,6 +77,8 @@ public:
         layout->addWidget(destinationLabel);
         layout->addSpacing(10);
         layout->addWidget(selectButton);
+        layout->addWidget(refreshButton);
+        layout->addWidget(rebootButton);
 
         auto *buttons = new QHBoxLayout;
         buttons->addWidget(settingsButton);
@@ -87,6 +96,8 @@ public:
         connect(settingsButton, &QPushButton::clicked,
                 this, &MainWindow::openSettings);
 
+        connect(refreshButton, &QPushButton::clicked, this, &MainWindow::updateDestinationLabel);
+        connect(rebootButton, &QPushButton::clicked, this, &MainWindow::rebootToLinux);
         connect(exitButton, &QPushButton::clicked,
                 this, &QWidget::close);
     }
@@ -118,6 +129,10 @@ private slots:
 
         QString source = sourceInfo.absoluteFilePath();
 
+        if (source == QFileInfo(destination).absoluteFilePath()) {
+            QMessageBox::warning(this, "Ошибка", "Источник и путь ссылки совпадают.");
+            return;
+        }
         QFileInfo destinationInfo(destination);
 
         // Проверяем существующий объект назначения.
@@ -169,9 +184,7 @@ private slots:
             return;
         }
 
-        sourceLabel->setText(
-            "Исходный файл:\n" + source
-        );
+        updateDestinationLabel();
 
         QMessageBox::information(
             this,
@@ -256,9 +269,58 @@ private:
 
     void updateDestinationLabel()
     {
-        destinationLabel->setText(
-            "Путь ссылки:\n" + destination
-        );
+        destinationLabel->setText("Путь ссылки:\n" + destination);
+        QFileInfo info(destination);
+        if (!info.isSymLink()) {
+            sourceLabel->setText(info.exists()
+                ? "Состояние: обычный файл или каталог, не ссылка."
+                : "Состояние: ссылка не создана.");
+            return;
+        }
+        const QString target = info.symLinkTarget();
+        sourceLabel->setText("Ссылка указывает на:\n" + target +
+            (QFileInfo(target).isFile() ? "\nСостояние: образ доступен."
+                                        : "\nСостояние: целевой файл недоступен."));
+    }
+
+    void rebootToLinux()
+    {
+        if (QMessageBox::question(this, "Перезагрузка в Linux",
+                "Переключиться в Linux и перезагрузить компьютер?") != QMessageBox::Yes)
+            return;
+        auto *button = qobject_cast<QPushButton *>(sender());
+        if (button) button->setEnabled(false);
+        auto *process = new QProcess(this);
+        auto *stage = new int(0);
+        auto fail = [this, process, button](const QString &reason) {
+            if (process->property("handled").toBool()) return;
+            process->setProperty("handled", true);
+            if (button) button->setEnabled(true);
+            QMessageBox::critical(this, "Ошибка", reason);
+            process->deleteLater();
+        };
+        connect(process, &QProcess::errorOccurred, this,
+                [fail](QProcess::ProcessError error) {
+            if (error == QProcess::FailedToStart || error == QProcess::Crashed)
+                fail("Не удалось выполнить doas. Проверьте установку и права.");
+        });
+        connect(process, qOverload<int, QProcess::ExitStatus>(&QProcess::finished),
+                this, [process, stage, button, fail](int code, QProcess::ExitStatus status) {
+            if (process->property("handled").toBool()) return;
+            if (status != QProcess::NormalExit || code != 0) {
+                fail("Команда завершилась с кодом " + QString::number(code) +
+                     ".\n" + QString::fromLocal8Bit(process->readAllStandardError()));
+                return;
+            }
+            if (*stage == 0) {
+                *stage = 1;
+                process->start("doas", {"reboot"});
+            } else {
+                if (button) button->setEnabled(true);
+                process->deleteLater();
+            }
+        });
+        process->start("doas", {"switch_vm", "on"});
     }
 
     QLabel *titleLabel;
